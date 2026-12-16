@@ -27,10 +27,8 @@ jobs:
       - name: Set up smolvm and check KVM
         run: |
           test -c /dev/kvm
-          if [ ! -r /dev/kvm ] || [ ! -w /dev/kvm ]; then
-            sudo setfacl -m "u:$(id -un):rw" /dev/kvm
-          fi
-          test -r /dev/kvm && test -w /dev/kvm
+          sudo usermod -aG kvm "$(id -un)"
+          sg kvm -c "python3 -c 'import fcntl, os; fd=os.open(\"/dev/kvm\", os.O_RDWR); assert fcntl.ioctl(fd, 0xAE00) == 12'"
           mkdir "$RUNNER_TEMP/adf-smolvm"
           cd "$RUNNER_TEMP/adf-smolvm"
           archive=smolvm-1.41.2-linux-x86_64.tar.gz
@@ -44,4 +42,4 @@ jobs:
       - name: Start two real desktop sessions and test isolation and cleanup
         env:
           ADF_MAX_DESKTOPS: "2"
-        run: go test -count=1 -tags integration -timeout 12m -run '^TestMCPIsolatedOverStdio$' -v ./tests/integration
+        run: sg kvm -c "go test -count=1 -tags integration -timeout 12m -run '^TestMCPIsolatedOverStdio$' -v ./tests/integration"
