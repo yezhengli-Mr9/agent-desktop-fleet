@@ -25,6 +25,18 @@ func TestMCPWarmPairExperiment(t *testing.T) {
 	if os.Getenv("ADF_WARM_PAIR_EXPERIMENT") != "1" {
 		t.Skip("set ADF_WARM_PAIR_EXPERIMENT=1 on a disposable KVM host")
 	}
+	runDesktopPairExperiment(t, true)
+}
+
+func TestMCPColdPairExperiment(t *testing.T) {
+	if os.Getenv("ADF_COLD_PAIR_EXPERIMENT") != "1" {
+		t.Skip("set ADF_COLD_PAIR_EXPERIMENT=1 on a disposable KVM host")
+	}
+	runDesktopPairExperiment(t, false)
+}
+
+func runDesktopPairExperiment(t *testing.T, warm bool) {
+	t.Helper()
 	smol := smolvmBin(t)
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Minute)
 	defer cancel()
@@ -32,11 +44,18 @@ func TestMCPWarmPairExperiment(t *testing.T) {
 	if desktops, err := manager.List(ctx); err != nil || len(desktops) != 0 {
 		t.Fatalf("experiment requires an initially empty fleet; desktops=%+v err=%v", desktops, err)
 	}
+	if !warm {
+		state, err := manager.TemplateState(ctx)
+		if err != nil || state != "missing" {
+			t.Fatalf("cold experiment requires a missing template; state=%q err=%v", state, err)
+		}
+	}
 	bin := filepath.Join(t.TempDir(), "adf")
-	for _, cmd := range []*exec.Cmd{
-		exec.CommandContext(ctx, "go", "build", "-o", bin, "../../cmd/adf"),
-		exec.CommandContext(ctx, bin, "--smolvm", smol, "init"),
-	} {
+	commands := []*exec.Cmd{exec.CommandContext(ctx, "go", "build", "-o", bin, "../../cmd/adf")}
+	if warm {
+		commands = append(commands, exec.CommandContext(ctx, bin, "--smolvm", smol, "init"))
+	}
+	for _, cmd := range commands {
 		if output, err := cmd.CombinedOutput(); err != nil {
 			t.Fatalf("%s: %v\n%s", cmd.Args[0], err, output)
 		}
@@ -57,8 +76,15 @@ func TestMCPWarmPairExperiment(t *testing.T) {
 
 	// Run both modes in both orders. The first matched pair is recorded but not
 	// included in the summary, so the first-ever branch does not favor one mode.
-	for block := range 7 {
+	blocks := 7
+	if !warm {
+		blocks = 1
+	}
+	for block := range blocks {
 		modes := []string{"serial", "concurrent"}
+		if !warm {
+			modes = []string{"concurrent"}
+		}
 		if block%2 != 0 {
 			modes[0], modes[1] = modes[1], modes[0]
 		}
@@ -78,7 +104,7 @@ func TestMCPWarmPairExperiment(t *testing.T) {
 					sa, sb = measureDesktopCreate(ctx, a), measureDesktopCreate(ctx, b)
 				}
 				pairTime := time.Since(start)
-				t.Logf("WARM_PAIR block=%d mode=%s a_ms=%d b_ms=%d pair_ms=%d", block, mode,
+				t.Logf("DESKTOP_PAIR warm=%t block=%d mode=%s a_ms=%d b_ms=%d pair_ms=%d", warm, block, mode,
 					sa.elapsed.Milliseconds(), sb.elapsed.Milliseconds(), pairTime.Milliseconds())
 				if sa.err != nil || sb.err != nil || sa.name == sb.name {
 					t.Fatalf("create pair: A=%+v B=%+v", sa, sb)
@@ -147,7 +173,13 @@ func measureDesktopCreate(ctx context.Context, cs *mcp.ClientSession) warmPairSa
 		return sample
 	}
 	if res.IsError {
-		sample.err = fmt.Errorf("create_desktop failed: %v", res.Content)
+		var details []string
+		for _, content := range res.Content {
+			if text, ok := content.(*mcp.TextContent); ok {
+				details = append(details, text.Text)
+			}
+		}
+		sample.err = fmt.Errorf("create_desktop failed: %s", strings.Join(details, "; "))
 		return sample
 	}
 	content, _ := res.StructuredContent.(map[string]any)

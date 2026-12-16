@@ -11,6 +11,10 @@ jobs:
   isolated-desktops:
     runs-on: ubuntu-24.04
     timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        study: [warm, cold-a, cold-b]
     steps:
       - uses: actions/checkout@v7
         with:
@@ -19,6 +23,7 @@ jobs:
         with:
           go-version-file: go.mod
       - name: Confirm host and run MCP tests with the race detector
+        if: matrix.study == 'warm'
         run: |
           . /etc/os-release
           test "$ID:$VERSION_ID" = ubuntu:24.04
@@ -40,10 +45,12 @@ jobs:
           "$smolvm" --version
           dirname "$smolvm" >> "$GITHUB_PATH"
       - name: Start two real desktop sessions and test isolation and cleanup
+        if: matrix.study == 'warm'
         env:
           ADF_MAX_DESKTOPS: "2"
         run: sg kvm -c "go test -count=1 -tags integration -timeout 12m -run '^TestMCPIsolatedOverStdio$' -v ./tests/integration"
       - name: Compare serial and simultaneous desktop readiness
+        if: matrix.study == 'warm'
         env:
           ADF_MAX_DESKTOPS: "2"
           ADF_WARM_PAIR_EXPERIMENT: "1"
@@ -54,10 +61,19 @@ jobs:
           nproc
           free -m
           sg kvm -c "go test -count=1 -tags integration -timeout 12m -run '^TestMCPWarmPairExperiment$' -v ./tests/integration" | tee "$RUNNER_TEMP/warm-pair.txt"
+      - name: Simultaneously create two desktops before template initialization
+        if: matrix.study != 'warm'
+        env:
+          ADF_MAX_DESKTOPS: "2"
+          ADF_COLD_PAIR_EXPERIMENT: "1"
+        shell: bash
+        run: |
+          gofmt -w tests/integration/mcp_pair_experiment_test.go
+          sg kvm -c "go test -count=1 -tags integration -timeout 12m -run '^TestMCPColdPairExperiment$' -v ./tests/integration" | tee "$RUNNER_TEMP/cold-pair.txt"
       - name: Preserve raw timings and test results
         if: always()
         uses: actions/upload-artifact@v7
         with:
-          name: adf-warm-pair
-          path: ${{ runner.temp }}/warm-pair.txt
+          name: adf-pair-${{ matrix.study }}
+          path: ${{ runner.temp }}/*-pair.txt
           if-no-files-found: ignore
