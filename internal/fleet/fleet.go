@@ -82,6 +82,9 @@ type Manager struct {
 	// PauseUnsupported, when set, explains why desktops cannot be paused on this host. Sleep
 	// then stops desktops instead, and PauseIdle does nothing.
 	PauseUnsupported string
+	// TemplateLockPath coordinates template changes with other processes using the same fleet.
+	// If unset, template operations are only serialized within this manager.
+	TemplateLockPath string
 
 	mu sync.Mutex // serializes template operations; tool calls may arrive concurrently
 }
@@ -158,8 +161,11 @@ func (m *Manager) ensureBranchSource(ctx context.Context, t *smolvm.Machine) err
 
 // EnsureTemplate creates and provisions the template if needed and leaves it running as a branch source.
 func (m *Manager) EnsureTemplate(ctx context.Context) error {
-	m.mu.Lock()
-	defer m.mu.Unlock()
+	unlock, err := m.lockTemplate(ctx)
+	if err != nil {
+		return err
+	}
+	defer unlock()
 	t, err := m.find(ctx, TemplateName)
 	if err != nil {
 		return err
@@ -224,8 +230,11 @@ type Desktop struct {
 // WarmTemplate makes sure the template runs as a branch source with its desktop up,
 // so every branch starts with a ready desktop.
 func (m *Manager) WarmTemplate(ctx context.Context) error {
-	m.mu.Lock()
-	defer m.mu.Unlock()
+	unlock, err := m.lockTemplate(ctx)
+	if err != nil {
+		return err
+	}
+	defer unlock()
 	t, err := m.find(ctx, TemplateName)
 	if err != nil {
 		return err

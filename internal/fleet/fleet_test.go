@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"path/filepath"
 	"reflect"
 	"strings"
 	"sync"
@@ -78,6 +79,68 @@ func TestEnsureTemplateSkipsProvisionedTemplate(t *testing.T) {
 	want := []string{"exec adf-template cat /etc/adf-image-version"}
 	if got := rt.Calls(); !reflect.DeepEqual(got, want) {
 		t.Fatalf("calls = %q, want %q", got, want)
+	}
+}
+
+func TestEnsureTemplateSharesInitialization(t *testing.T) {
+	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	rt := fleettest.New()
+	var provisioned bool // accessed while holding the template lock
+	rt.ExecFunc = func(_, _ string, argv []string) ([]byte, error) {
+		switch {
+		case argv[0] == "cat" && provisioned:
+			return []byte(image.Version), nil
+		case strings.HasSuffix(strings.Join(argv, " "), "> /etc/adf-image-version"):
+			provisioned = true
+		}
+		return nil, nil
+	}
+	first, second := testManager(rt), testManager(rt)
+	first.TemplateLockPath = filepath.Join(t.TempDir(), "template.lock")
+	second.TemplateLockPath = first.TemplateLockPath
+
+	started, release := make(chan struct{}), make(chan struct{})
+	first.PrebuiltImage = func(ctx context.Context, _ func(string)) (string, error) {
+		close(started)
+		select {
+		case <-ctx.Done():
+			return "", ctx.Err()
+		case <-release:
+			return "/prebuilt.tar", nil
+		}
+	}
+	done := make(chan error, 1)
+	go func() { done <- first.EnsureTemplate(ctx) }()
+	select {
+	case <-started:
+	case err := <-done:
+		t.Fatalf("first manager did not start preparing the template: %v", err)
+	case <-ctx.Done():
+		t.Fatal(ctx.Err())
+	}
+
+	waitCtx, stopWaiting := context.WithTimeout(ctx, 25*time.Millisecond)
+	err := second.EnsureTemplate(waitCtx)
+	stopWaiting()
+	close(release)
+	if !errors.Is(err, context.DeadlineExceeded) {
+		t.Errorf("second manager did not wait for the template: %v", err)
+	}
+	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
+	if err := second.EnsureTemplate(ctx); err != nil {
+		t.Fatal(err)
+	}
+	var prepares []string
+	for _, call := range rt.Calls() {
+		if call == "create adf-template" || call == "exec adf-template sh /tmp/adf-setup.sh" {
+			prepares = append(prepares, call)
+		}
+	}
+	if want := []string{"create adf-template", "exec adf-template sh /tmp/adf-setup.sh"}; !reflect.DeepEqual(prepares, want) {
+		t.Fatalf("template preparation = %q, want %q", prepares, want)
 	}
 }
 

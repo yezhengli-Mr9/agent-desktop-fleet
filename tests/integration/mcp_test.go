@@ -9,6 +9,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -20,15 +21,35 @@ import (
 )
 
 func TestMCPIsolatedOverStdio(t *testing.T) {
+	testMCPIsolatedOverStdio(t, true)
+}
+
+func TestMCPIsolatedColdOverStdio(t *testing.T) {
+	if os.Getenv("ADF_TEST_COLD_START") != "1" {
+		t.Skip("set ADF_TEST_COLD_START=1 on a disposable host with no template")
+	}
+	testMCPIsolatedOverStdio(t, false)
+}
+
+func testMCPIsolatedOverStdio(t *testing.T, warm bool) {
+	t.Helper()
 	smol := smolvmBin(t)
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Minute)
 	defer cancel()
+	manager := fleet.NewManager(smolvm.New(smol, runner.Exec{}), nil)
+	if !warm {
+		if state, err := manager.TemplateState(ctx); err != nil || state != "missing" {
+			t.Fatalf("cold test requires a missing template; state=%q err=%v", state, err)
+		}
+	}
 	bin := filepath.Join(t.TempDir(), "adf")
 	if out, err := exec.CommandContext(ctx, "go", "build", "-o", bin, "../../cmd/adf").CombinedOutput(); err != nil {
 		t.Fatalf("build: %v\n%s", err, out)
 	}
-	if out, err := exec.CommandContext(ctx, bin, "--smolvm", smol, "init").CombinedOutput(); err != nil {
-		t.Fatalf("init: %v\n%s", err, out)
+	if warm {
+		if out, err := exec.CommandContext(ctx, bin, "--smolvm", smol, "init").CombinedOutput(); err != nil {
+			t.Fatalf("init: %v\n%s", err, out)
+		}
 	}
 
 	connect := func() *mcp.ClientSession {
@@ -51,21 +72,56 @@ func TestMCPIsolatedOverStdio(t *testing.T) {
 		}
 		return res
 	}
-	create := func(cs *mcp.ClientSession) string {
-		t.Helper()
-		start := time.Now()
-		res := call(cs, "create_desktop", map[string]any{}, false)
+	first, second := connect(), connect()
+	var requests sync.WaitGroup
+	ready := make(chan struct{})
+	var created [2]struct {
+		res     *mcp.CallToolResult
+		err     error
+		elapsed time.Duration
+	}
+	for i, cs := range []*mcp.ClientSession{first, second} {
+		requests.Go(func() {
+			<-ready
+			start := time.Now()
+			created[i].res, created[i].err = cs.CallTool(ctx, &mcp.CallToolParams{
+				Name: "create_desktop", Arguments: map[string]any{},
+			})
+			created[i].elapsed = time.Since(start)
+		})
+	}
+	close(ready)
+	requests.Wait()
+
+	var names [2]string
+	for i, result := range created {
+		res := result.res
+		if result.err != nil {
+			t.Fatalf("create desktop %d: %v", i, result.err)
+		}
+		var png []byte
+		var text []string
+		for _, content := range res.Content {
+			switch content := content.(type) {
+			case *mcp.ImageContent:
+				png = content.Data
+			case *mcp.TextContent:
+				text = append(text, content.Text)
+			}
+		}
+		if res.IsError || !bytes.HasPrefix(png, []byte("\x89PNG\r\n\x1a\n")) {
+			t.Fatalf("create desktop %d did not return a PNG: %s", i, strings.Join(text, " "))
+		}
 		out, _ := res.StructuredContent.(map[string]any)
 		name, _ := out["desktop"].(string)
 		if name == "" {
 			t.Fatalf("expected a desktop name, got %+v", res.StructuredContent)
 		}
-		t.Logf("create_desktop took %s", time.Since(start))
-		return name
+		t.Logf("create_desktop %d took %s", i, result.elapsed)
+		names[i] = name
 	}
 
-	first, second := connect(), connect()
-	a, b := create(first), create(second)
+	a, b := names[0], names[1]
 	if a == b {
 		t.Fatal("two isolated processes allocated the same desktop")
 	}
@@ -85,7 +141,6 @@ func TestMCPIsolatedOverStdio(t *testing.T) {
 	if pos["x"] != float64(200) || pos["y"] != float64(300) {
 		t.Fatalf("other connection changed the desktop pointer: %+v", pos)
 	}
-	manager := fleet.NewManager(smolvm.New(smol, runner.Exec{}), nil)
 	desktops, err := manager.List(ctx)
 	if err != nil {
 		t.Fatal(err)

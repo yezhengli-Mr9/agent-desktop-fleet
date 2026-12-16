@@ -35,6 +35,14 @@ func (a *app) setup() error {
 		return err
 	}
 	m := fleet.NewManager(smolvm.New(bin, runner.Exec{}), os.Stderr)
+	root := os.Getenv("SMOLVM_DATA_DIR")
+	if root == "" {
+		root, err = os.UserHomeDir()
+		if err != nil {
+			return fmt.Errorf("locate desktop template lock: %w", err)
+		}
+	}
+	m.TemplateLockPath = filepath.Join(root, ".adf", "template.lock")
 	m.Host = host.Read
 	m.PauseUnsupported = pauseUnsupported()
 	m.PrebuiltImage = prebuiltImage()
