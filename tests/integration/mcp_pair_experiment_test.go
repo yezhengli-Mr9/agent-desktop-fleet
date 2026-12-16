@@ -107,7 +107,7 @@ func runDesktopPairExperiment(t *testing.T, warm bool) {
 				t.Logf("DESKTOP_PAIR warm=%t block=%d mode=%s a_ms=%d b_ms=%d pair_ms=%d", warm, block, mode,
 					sa.elapsed.Milliseconds(), sb.elapsed.Milliseconds(), pairTime.Milliseconds())
 				if sa.err != nil || sb.err != nil || sa.name == sb.name {
-					t.Fatalf("create pair: A=%+v B=%+v", sa, sb)
+					t.Fatalf("create pair: A=%q (%v), B=%q (%v)", sa.name, sa.err, sb.name, sb.err)
 				}
 
 				for i, entry := range []struct {
