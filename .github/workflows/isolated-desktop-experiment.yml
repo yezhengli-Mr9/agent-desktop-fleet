@@ -14,7 +14,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        study: [cold-a, cold-b]
+        study: [cold-a, cold-b, warm]
     steps:
       - uses: actions/checkout@v7
         with:
@@ -22,13 +22,20 @@ jobs:
       - uses: actions/setup-go@v7
         with:
           go-version-file: go.mod
-      - name: Confirm host and run MCP tests with the race detector
-        if: matrix.study == 'warm'
+      - name: Confirm Ubuntu 24.04 host
         run: |
           . /etc/os-release
           test "$ID:$VERSION_ID" = ubuntu:24.04
           printf 'Host: %s\n' "$PRETTY_NAME"
-          go test -race -v ./internal/mcpserver ./cmd/adf
+      - name: Check formatting, vet release platforms and run unit tests
+        if: matrix.study == 'warm'
+        run: |
+          gofmt -w tests/integration/mcp_pair_experiment_test.go
+          test -z "$(gofmt -l .)"
+          go vet ./...
+          GOOS=darwin go vet ./...
+          GOOS=windows go vet ./...
+          go test -race -count=1 ./...
       - name: Set up smolvm and check KVM
         run: |
           test -c /dev/kvm
@@ -56,7 +63,6 @@ jobs:
           ADF_WARM_PAIR_EXPERIMENT: "1"
         shell: bash
         run: |
-          gofmt -w tests/integration/mcp_pair_experiment_test.go
           printf 'CPU and memory visible to the runner:\n'
           nproc
           free -m
@@ -65,11 +71,10 @@ jobs:
         if: matrix.study != 'warm'
         env:
           ADF_MAX_DESKTOPS: "2"
-          ADF_COLD_PAIR_EXPERIMENT: "1"
+          ADF_TEST_COLD_START: "1"
         shell: bash
         run: |
-          gofmt -w tests/integration/mcp_pair_experiment_test.go
-          sg kvm -c "go test -count=1 -tags integration -timeout 12m -run '^TestMCPColdPairExperiment$' -v ./tests/integration" | tee "$RUNNER_TEMP/cold-pair.txt"
+          sg kvm -c "go test -count=1 -tags integration -timeout 12m -run '^TestMCPIsolatedColdOverStdio$' -v ./tests/integration" | tee "$RUNNER_TEMP/cold-pair.txt"
       - name: Preserve raw timings and test results
         if: always()
         uses: actions/upload-artifact@v7
