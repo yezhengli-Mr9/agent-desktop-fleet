@@ -43,3 +43,21 @@ jobs:
         env:
           ADF_MAX_DESKTOPS: "2"
         run: sg kvm -c "go test -count=1 -tags integration -timeout 12m -run '^TestMCPIsolatedOverStdio$' -v ./tests/integration"
+      - name: Compare serial and simultaneous desktop readiness
+        env:
+          ADF_MAX_DESKTOPS: "2"
+          ADF_WARM_PAIR_EXPERIMENT: "1"
+        shell: bash
+        run: |
+          gofmt -w tests/integration/mcp_pair_experiment_test.go
+          printf 'CPU and memory visible to the runner:\n'
+          nproc
+          free -m
+          sg kvm -c "go test -count=1 -tags integration -timeout 12m -run '^TestMCPWarmPairExperiment$' -v ./tests/integration" | tee "$RUNNER_TEMP/warm-pair.txt"
+      - name: Preserve raw timings and test results
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: adf-warm-pair
+          path: ${{ runner.temp }}/warm-pair.txt
+          if-no-files-found: ignore
